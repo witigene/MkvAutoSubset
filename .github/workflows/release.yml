@@ -28,7 +28,7 @@ jobs:
         run: |
           go install github.com/tc-hib/go-winres@latest
           cd mkvtool
-          "$(go env GOPATH)/bin/go-winres" make --in winres --arch amd64,arm64
+          "$(go env GOPATH)/bin/go-winres" make --in winres/winres.json --arch amd64,arm64
           ls -lh rsrc_windows_*.syso
 
       - name: Build CLI (6 targets) and Windows mkvlib.so in Docker builder
