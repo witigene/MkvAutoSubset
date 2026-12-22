@@ -107,6 +107,22 @@ brew install mkvtoolnix ffmpeg
 ```
 *macOS 常见位置*：`/opt/homebrew/bin`（Apple Silicon）、`/usr/local/bin`（Intel）、`/Applications/MKVToolNix-*.app/Contents/MacOS`。
 
+#### Docker 镜像方式（`linux/amd64` + `linux/arm64`，已内置 `mkvtoolnix` & `ffmpeg`）
+```bash
+# 从 GitHub Container Registry 拉取（推荐，无匿名限速）
+docker pull ghcr.io/witigene/mkvtool:latest
+
+# 或从 Docker Hub 拉取
+docker pull witigene/mkvtool:latest
+
+# 运行容器（挂载本地字体目录、缓存目录与工作目录）
+docker run --rm -it \
+  -v /path/to/fonts:/fonts \
+  -v /path/to/caches:/root/.mkvtool/caches \
+  -v /path/to/work:/work \
+  ghcr.io/witigene/mkvtool:latest
+```
+
 ### 3. 自动配置环境变量（推荐）
 
 #### 方式 A：CLI 一键检测与配置

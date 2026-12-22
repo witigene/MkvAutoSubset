@@ -107,6 +107,22 @@ brew install mkvtoolnix ffmpeg
 ```
 *Common macOS locations*: `/opt/homebrew/bin` (Apple Silicon), `/usr/local/bin` (Intel), `/Applications/MKVToolNix-*.app/Contents/MacOS`.
 
+#### Docker (`linux/amd64` + `linux/arm64`, includes `mkvtoolnix` & `ffmpeg`)
+```bash
+# Pull from GitHub Container Registry (recommended)
+docker pull ghcr.io/witigene/mkvtool:latest
+
+# Or pull from Docker Hub
+docker pull witigene/mkvtool:latest
+
+# Run container with font, cache, and working directories mounted
+docker run --rm -it \
+  -v /path/to/fonts:/fonts \
+  -v /path/to/caches:/root/.mkvtool/caches \
+  -v /path/to/work:/work \
+  ghcr.io/witigene/mkvtool:latest
+```
+
 ### 3. Configure `PATH` Automatically (Recommended)
 
 #### Option A: CLI `doctor`
