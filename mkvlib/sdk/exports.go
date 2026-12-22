@@ -219,6 +219,22 @@ func NOverwrite(n bool) {
 	processor.NOverwrite(n)
 }
 
+//export DumpLang
+func DumpLang(slang *C.char) {
+	if !checkInstance() {
+		return
+	}
+	processor.DumpLang(gs(slang))
+}
+
+//export CacheWorkers
+func CacheWorkers(workers C.int) {
+	if !checkInstance() {
+		return
+	}
+	processor.CacheWorkers(int(workers))
+}
+
 //export Version
 func Version() *C.char {
 	return cs(mkvlib.Version())

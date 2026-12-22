@@ -11,3 +11,11 @@ obj
 
 win64_assets
 build
+dist
+core-dist
+gui-out
+gui-dist
+mkvtool/rsrc_windows_*.syso
+mkvtool-gui/mkvlib.so
+caches
+config.json

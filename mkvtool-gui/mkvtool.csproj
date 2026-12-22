@@ -4,6 +4,10 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <PlatformTarget>AnyCPU</PlatformTarget>
+    <ApplicationIcon>icon.ico</ApplicationIcon>
+    <Version>0.1.1</Version>
+    <Product>MkvAutoSubset</Product>
+    <Description>MKV Tool GUI (based on MkvAutoSubset v5.6.4)</Description>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
     <DefineConstants></DefineConstants>
@@ -21,6 +25,7 @@
     <PackageReference Include="mameolan.Avalonia.ExtendedToolkit" Version="1.0.0-CI-20211017-144151" />
    </ItemGroup>
   <ItemGroup>
+    <AvaloniaResource Include="icon.ico" />
     <None Update="mkvlib.so">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>

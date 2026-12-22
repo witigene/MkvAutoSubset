@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -32,6 +33,7 @@ type mkvInfo struct {
 		Codec      string `json:"codec"`
 		Properties struct {
 			Language     string `json:"language"`
+			LanguageIetf string `json:"language_ietf"`
 			TrackName    string `json:"track_name"`
 			DefaultTrack bool   `json:"default_track"`
 		} `json:"properties"`
@@ -39,19 +41,73 @@ type mkvInfo struct {
 }
 
 type mkvProcessor struct {
-	a2p        bool
-	apc        bool
-	mks        bool
-	pr         string
-	pf         string
-	caches     []string
-	mkvmerge   bool
-	mkvextract bool
-	ffmpeg     bool
-	nrename    bool
-	check      bool
-	strict     bool
-	noverwrite bool
+	a2p          bool
+	apc          bool
+	mks          bool
+	pr           string
+	pf           string
+	caches       []string
+	mkvmerge     bool
+	mkvextract   bool
+	ffmpeg       bool
+	nrename      bool
+	check        bool
+	strict       bool
+	noverwrite   bool
+	dumpLang     string
+	cacheWorkers int
+}
+
+type dumpLangOverride struct {
+	defaultLang string
+	trackLangs  map[int]string
+}
+
+func parseDumpLangOverride(raw string) dumpLangOverride {
+	spec := dumpLangOverride{
+		trackLangs: make(map[int]string),
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return spec
+	}
+	if strings.Contains(trimmed, ":") {
+		parts := strings.FieldsFunc(trimmed, func(r rune) bool {
+			return r == ',' || r == ';'
+		})
+		for _, part := range parts {
+			p := strings.TrimSpace(part)
+			if p == "" {
+				continue
+			}
+			idx := strings.Index(p, ":")
+			if idx > 0 {
+				idStr := strings.TrimSpace(p[:idx])
+				lang := strings.TrimSpace(p[idx+1:])
+				if id, err := strconv.Atoi(idStr); err == nil && lang != "" {
+					spec.trackLangs[id] = lang
+				}
+			} else if idx < 0 {
+				spec.defaultLang = p
+			}
+		}
+	} else {
+		spec.defaultLang = trimmed
+	}
+	return spec
+}
+
+func resolveDumpTrackLang(trackID int, legacyLang, ietfLang string, override dumpLangOverride) string {
+	if lang, ok := override.trackLangs[trackID]; ok && lang != "" {
+		return lang
+	}
+	if override.defaultLang != "" {
+		return override.defaultLang
+	}
+	if strings.TrimSpace(ietfLang) != "" {
+		return strings.TrimSpace(ietfLang)
+	}
+	return legacyLang
 }
 
 func (self *mkvProcessor) GetMKVInfo(file string) *mkvInfo {
@@ -84,13 +140,15 @@ func (self *mkvProcessor) DumpMKV(file, output string, subset bool, lcb logCallb
 	for _, _item := range obj.Attachments {
 		attachments = append(attachments, fmt.Sprintf(`%d:%s`, _item.ID, path.Join(output, "fonts", _item.FileName)))
 	}
+	langOverride := parseDumpLangOverride(self.dumpLang)
 	for _, _item := range obj.Tracks {
 		if _item.Type == "subtitles" {
 			s := ""
 			if _item.Properties.DefaultTrack {
 				s = "#"
 			}
-			s += fmt.Sprintf(`%d_%s_%s`, _item.ID, _item.Properties.Language, _item.Properties.TrackName)
+			lang := resolveDumpTrackLang(_item.ID, _item.Properties.Language, _item.Properties.LanguageIetf, langOverride)
+			s += fmt.Sprintf(`%d_%s_%s`, _item.ID, lang, _item.Properties.TrackName)
 			if _item.Codec == "SubStationAlpha" {
 				s += ".ass"
 			} else {
@@ -123,10 +181,10 @@ func (self *mkvProcessor) DumpMKV(file, output string, subset bool, lcb logCallb
 						if strings.HasSuffix(f, ".ass") {
 							asses = append(asses, f)
 						}
-						if len(asses) > 0 {
-							if !self.ASSFontSubset(asses, "", "", false, lcb) {
-								ec++
-							}
+					}
+					if len(asses) > 0 {
+						if !self.ASSFontSubset(asses, "", "", false, lcb) {
+							ec++
 						}
 					}
 				}
@@ -487,6 +545,7 @@ func (self *mkvProcessor) CreateFontsCache(dir, output string, lcb logCallback) 
 	obj := new(assProcessor)
 	obj._fonts = dir
 	obj.lcb = lcb
+	obj.workers = self.cacheWorkers
 	return obj.createFontsCache(output)
 }
 
@@ -525,6 +584,17 @@ func (self *mkvProcessor) NRename(nrename bool) {
 
 func (self *mkvProcessor) NOverwrite(n bool) {
 	self.noverwrite = n
+}
+
+func (self *mkvProcessor) DumpLang(slang string) {
+	self.dumpLang = strings.TrimSpace(slang)
+}
+
+func (self *mkvProcessor) CacheWorkers(workers int) {
+	if workers < 1 {
+		workers = 0
+	}
+	self.cacheWorkers = workers
 }
 
 func (self *mkvProcessor) CreateBlankOrBurnVideo(t int64, s, enc, ass, fontdir, output string) bool {

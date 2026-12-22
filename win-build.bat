@@ -22,7 +22,7 @@ set PATH_ROOT=%VCPKG_ROOT%/installed/%VCPKG_DEFAULT_TRIPLET%
 set H_PATH=%PATH_ROOT%/include
 set L_PATH=%PATH_ROOT%/lib
 set CGO_CFLAGS=-I%H_PATH% -DHB_EXPERIMENTAL_API -Os
-set CGO_LDFLAGS=-L%L_PATH% -lharfbuzz-subset -lass -lpng -lfreetype -lharfbuzz -lfribidi -lzlib -lgdi32
+set CGO_LDFLAGS=-L%L_PATH% -static-libgcc -static-libstdc++ -lharfbuzz-subset -lass -lpng -lfreetype -lharfbuzz -lfribidi -lzlib -lgdi32 -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
 
 set LDFLAGS=-s -w
 
@@ -37,5 +37,5 @@ go build -ldflags="%LDFLAGS%" -buildmode c-shared -o ..\..\build\mkvlib.so && de
 cd ..\..
 
 cd mkvtool-gui
-dotnet publish --sc -c Release /p:PublishSingleFile=true -p:AssemblyName=mkvtool-gui -p:DebugType=none -o ..\build
+dotnet publish --sc -c Release -r win-x64 /p:PublishSingleFile=true -p:AssemblyName=mkvtool -p:DebugType=none -o ..\build
 cd ..

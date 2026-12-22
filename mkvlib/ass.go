@@ -28,17 +28,156 @@ type fontInfo struct {
 	oldNames     []string
 	newName      string
 	matchedNames []string
+	fileRunes    map[string]map[rune]bool
 }
 
 type fontCache struct {
-	File  string     `json:"file"`
-	Fonts [][]string `json:"fonts"`
-	Types [][]string `json:"types"`
+	File     string     `json:"file"`
+	Fonts    [][]string `json:"fonts"`
+	Types    [][]string `json:"types"`
+	Versions []string   `json:"versions,omitempty"`
+	Size     int64      `json:"size,omitempty"`
+	Mtime    int64      `json:"mtime,omitempty"`
 }
 
 type cacheInfo struct {
-	File  string
-	Names [][]map[string]bool
+	File     string
+	Names    [][]map[string]bool
+	Versions []string
+	Mtime    int64
+}
+
+type localFontMeta struct {
+	names    [][]map[string]bool
+	versions []string
+	mtime    int64
+}
+
+type fontCandidate struct {
+	file    string
+	index   int
+	name    string
+	version string
+	mtime   int64
+	isOTF   bool
+}
+
+var (
+	fontVersionMultiRegex  = regexp.MustCompile(`(\d+(?:\.\d+)+)`)
+	fontVersionSingleRegex = regexp.MustCompile(`(\d+)`)
+)
+
+func extractFontVersion(id5 []string) string {
+	fallback := ""
+	for _, raw := range id5 {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		if fallback == "" {
+			fallback = v
+		}
+		if fontVersionSingleRegex.MatchString(v) {
+			return v
+		}
+	}
+	return fallback
+}
+
+func parseVersionToken(v string) (isMultiSeg bool, segs []int, floatVal float64, ok bool) {
+	if m := fontVersionMultiRegex.FindStringSubmatch(v); len(m) > 1 {
+		parts := strings.Split(m[1], ".")
+		if len(parts) == 2 {
+			if f, err := strconv.ParseFloat(m[1], 64); err == nil {
+				maj, _ := strconv.Atoi(parts[0])
+				min, _ := strconv.Atoi(parts[1])
+				return false, []int{maj, min}, f, true
+			}
+		}
+		nums := make([]int, 0, len(parts))
+		for _, p := range parts {
+			n, err := strconv.Atoi(p)
+			if err != nil {
+				return false, nil, 0, false
+			}
+			nums = append(nums, n)
+		}
+		return true, nums, 0, len(nums) > 0
+	}
+	if m := fontVersionSingleRegex.FindStringSubmatch(v); len(m) > 1 {
+		if f, err := strconv.ParseFloat(m[1], 64); err == nil {
+			n, _ := strconv.Atoi(m[1])
+			return false, []int{n}, f, true
+		}
+	}
+	return false, nil, 0, false
+}
+
+func compareFontVersions(v1, v2 string) int {
+	m1, s1, f1, ok1 := parseVersionToken(v1)
+	m2, s2, f2, ok2 := parseVersionToken(v2)
+	if ok1 != ok2 {
+		if ok1 {
+			return 1
+		}
+		return -1
+	}
+	if !ok1 {
+		return 0
+	}
+	if !m1 && !m2 {
+		diff := f1 - f2
+		if diff > 1e-9 {
+			return 1
+		}
+		if diff < -1e-9 {
+			return -1
+		}
+		return 0
+	}
+	maxLen := len(s1)
+	if len(s2) > maxLen {
+		maxLen = len(s2)
+	}
+	for i := 0; i < maxLen; i++ {
+		n1, n2 := 0, 0
+		if i < len(s1) {
+			n1 = s1[i]
+		}
+		if i < len(s2) {
+			n2 = s2[i]
+		}
+		if n1 > n2 {
+			return 1
+		}
+		if n1 < n2 {
+			return -1
+		}
+	}
+	return 0
+}
+
+func sortFontCandidates(candidates []fontCandidate) {
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		// Strategy 1: prefer .ttf/.ttc over .otf for stability & player compatibility
+		if a.isOTF != b.isOTF {
+			return !a.isOTF
+		}
+		// Within the same format group, prefer newer font version
+		if cmp := compareFontVersions(a.version, b.version); cmp != 0 {
+			return cmp > 0
+		}
+		// Then newer modification time
+		if a.mtime != b.mtime {
+			return a.mtime > b.mtime
+		}
+		// Deterministic tiebreaker
+		if a.file != b.file {
+			return a.file < b.file
+		}
+		return a.index < b.index
+	})
 }
 
 type assProcessor struct {
@@ -55,6 +194,7 @@ type assProcessor struct {
 	rename    bool
 	check     bool
 	strict    bool
+	workers   int
 }
 
 func (self *assProcessor) getLength(p string) time.Duration {
@@ -141,6 +281,7 @@ func (self *assProcessor) parse() bool {
 		___reg, _ := regexp.Compile(`nd[xyz]?\d+`)
 		____reg, _ := regexp.Compile(`\d`)
 		m := make(map[string]string)
+		fileMap := make(map[string]map[string]map[rune]bool)
 		for k, v := range self.subtitles {
 			subtitle, err := parser.ReadFromSSAWithOptions(strings.NewReader(v), opt)
 			if err != nil {
@@ -221,11 +362,23 @@ func (self *assProcessor) parse() bool {
 							arr = append(arr, "Regular")
 						}
 						_name := fmt.Sprintf("%s^%s", name, strings.Join(arr, " "))
-						s := m[_name] + strings.ReplaceAll(strings.ReplaceAll(__item.Text, "\\n", ""), "\\N", "")
+						text := strings.ReplaceAll(strings.ReplaceAll(__item.Text, "\\n", ""), "\\N", "")
+						s := m[_name] + text
 						if len(s) > 1000 {
 							s = stringDeduplication(s)
 						}
 						m[_name] = s
+						if text != "" {
+							if fileMap[_name] == nil {
+								fileMap[_name] = make(map[string]map[rune]bool)
+							}
+							if fileMap[_name][k] == nil {
+								fileMap[_name][k] = make(map[rune]bool)
+							}
+							for _, r := range text {
+								fileMap[_name][k][r] = true
+							}
+						}
 					}
 				}
 			}
@@ -239,6 +392,7 @@ func (self *assProcessor) parse() bool {
 				v += "a\u0020\u00a0"
 				self.m[k] = new(fontInfo)
 				self.m[k].runes = []rune(v)
+				self.m[k].fileRunes = fileMap[k]
 			}
 		}
 		if len(self.m) == 0 {
@@ -265,13 +419,14 @@ func (self *assProcessor) getFontsList() [][]string {
 	return [][]string{list, list2}
 }
 
-func (self *assProcessor) getFontName(p string) [][]map[string]bool {
-	w := func(_font *sfnt.Font) []map[string]bool {
+func (self *assProcessor) getFontMeta(p string) ([][]map[string]bool, []string) {
+	w := func(_font *sfnt.Font) ([]map[string]bool, string) {
 		names := make(map[string]bool)
 		types := make(map[string]bool)
 		id1, _ := _font.Name(nil, sfnt.NameIDFamily)
 		id2, _ := _font.Name(nil, sfnt.NameIDSubfamily)
 		id4, _ := _font.Name(nil, sfnt.NameIDFull)
+		id5, _ := _font.Name(nil, sfnt.NameIDVersion)
 		id6, _ := _font.Name(nil, sfnt.NameIDPostScript)
 		if id1 != nil {
 			for _, v := range id1 {
@@ -301,9 +456,10 @@ func (self *assProcessor) getFontName(p string) [][]map[string]bool {
 				}
 			}
 		}
-		return []map[string]bool{names, types}
+		return []map[string]bool{names, types}, extractFontVersion(id5)
 	}
 	list := make([][]map[string]bool, 0)
+	versions := make([]string, 0)
 	f, err := openFile(p, true, false)
 	defer func() { _ = f.Close() }()
 	if err == nil {
@@ -336,25 +492,36 @@ func (self *assProcessor) getFontName(p string) [][]map[string]bool {
 				}
 			}
 			for _, _font := range fonts {
-				list = append(list, w(_font))
+				nt, ver := w(_font)
+				list = append(list, nt)
+				versions = append(versions, ver)
 			}
 		}
 	}
+	return list, versions
+}
+
+func (self *assProcessor) getFontName(p string) [][]map[string]bool {
+	list, _ := self.getFontMeta(p)
 	return list
 }
 
-func (self *assProcessor) getFontsName(files []string) map[string][][]map[string]bool {
+func (self *assProcessor) getFontsMeta(files []string) map[string]localFontMeta {
 	l := len(files)
 	wg := new(sync.WaitGroup)
 	wg.Add(l)
 	m := new(sync.Mutex)
-	_m := make(map[string][][]map[string]bool)
+	_m := make(map[string]localFontMeta)
 	for _, item := range files {
 		go func(_item string) {
-			names := self.getFontName(_item)
+			names, versions := self.getFontMeta(_item)
 			if len(names) > 0 {
+				var mtime int64
+				if fi, err := os.Stat(_item); err == nil {
+					mtime = fi.ModTime().UnixNano()
+				}
 				m.Lock()
-				_m[_item] = names
+				_m[_item] = localFontMeta{names: names, versions: versions, mtime: mtime}
 				m.Unlock()
 			}
 			wg.Done()
@@ -404,13 +571,33 @@ func (self *assProcessor) checkFontMissing(f *fontInfo, i int, c bool) bool {
 	if _str != "" {
 		_str = stringDeduplication(_str)
 		printLog(self.lcb, logWarning, `{%s%02d}Font [%s] -> "%s"[%d] missing char(s): "%s"`, h, i, f.matchedName, f.file, f.index, _str)
+		if len(f.fileRunes) > 0 {
+			missingRunes := []rune(_str)
+			assFiles := make([]string, 0, len(f.fileRunes))
+			for assFile := range f.fileRunes {
+				assFiles = append(assFiles, assFile)
+			}
+			sort.Strings(assFiles)
+			for _, assFile := range assFiles {
+				used := f.fileRunes[assFile]
+				var perFile []rune
+				for _, r := range missingRunes {
+					if used[r] {
+						perFile = append(perFile, r)
+					}
+				}
+				if len(perFile) > 0 {
+					printLog(self.lcb, logWarning, `  -> Subtitle "%s" missing char(s): "%s"`, filepath.Base(assFile), string(perFile))
+				}
+			}
+		}
 	}
 	return _str == ""
 }
 
 func (self *assProcessor) matchFonts() []string {
 	fonts := findFonts(self._fonts)
-	m := self.getFontsName(fonts)
+	m := self.getFontsMeta(fonts)
 	_count := make(map[string]int)
 	w := func(fb int) {
 		for k, _ := range self.m {
@@ -424,27 +611,41 @@ func (self *assProcessor) matchFonts() []string {
 				}
 				_k[1] = "Regular"
 			}
-			for __k, v := range m {
-				for ___k, _v := range v {
+			candidates := make([]fontCandidate, 0)
+			for __k, meta := range m {
+				isOTF := strings.EqualFold(filepath.Ext(__k), ".otf")
+				for ___k, _v := range meta.names {
 					if n := self.matchFontName(_v, _k, fb == 2); n != "" {
-						self.m[k].file = __k
-						self.m[k].index = ___k
-						self.m[k].matchedName = n
-						if self.check {
-							_count[n]++
-							if !self.checkFontMissing(self.m[k], _count[_k[0]], false) && self.strict {
-								self.m[k].file = ""
-								self.m[k].index = 0
-								continue
-							}
+						ver := ""
+						if ___k < len(meta.versions) {
+							ver = meta.versions[___k]
 						}
-						self.m[k].family = _k[1]
-						break
+						candidates = append(candidates, fontCandidate{
+							file:    __k,
+							index:   ___k,
+							name:    n,
+							version: ver,
+							mtime:   meta.mtime,
+							isOTF:   isOTF,
+						})
 					}
 				}
-				if self.m[k].file != "" {
-					break
+			}
+			sortFontCandidates(candidates)
+			for _, cand := range candidates {
+				self.m[k].file = cand.file
+				self.m[k].index = cand.index
+				self.m[k].matchedName = cand.name
+				if self.check {
+					_count[cand.name]++
+					if !self.checkFontMissing(self.m[k], _count[_k[0]], false) && self.strict {
+						self.m[k].file = ""
+						self.m[k].index = 0
+						continue
+					}
 				}
+				self.m[k].family = _k[1]
+				break
 			}
 			if self.m[k].file != "" {
 				continue
@@ -459,10 +660,24 @@ func (self *assProcessor) matchFonts() []string {
 	w(1)
 	w(2)
 	el := make([]string, 0)
-	for k, _ := range self.m {
+	keys := make([]string, 0, len(self.m))
+	for k := range self.m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
 		if self.m[k].file == "" {
 			el = append(el, k)
-			printLog(self.lcb, logError, `Missing the font: "%s".`, k)
+			if len(self.m[k].fileRunes) > 0 {
+				assFiles := make([]string, 0, len(self.m[k].fileRunes))
+				for assFile := range self.m[k].fileRunes {
+					assFiles = append(assFiles, fmt.Sprintf(`"%s"`, filepath.Base(assFile)))
+				}
+				sort.Strings(assFiles)
+				printLog(self.lcb, logError, `Missing the font: "%s" (used by: %s).`, k, strings.Join(assFiles, ", "))
+			} else {
+				printLog(self.lcb, logError, `Missing the font: "%s".`, k)
+			}
 		}
 	}
 	return el
@@ -538,6 +753,19 @@ func (self *assProcessor) reMap() bool {
 			m[_f].runes = append(m[_f].runes, v.runes...)
 			m[_f].oldNames = append(m[_f].oldNames, _k)
 			m[_f].matchedNames = append(m[_f].matchedNames, v.matchedName)
+			if len(v.fileRunes) > 0 {
+				if m[_f].fileRunes == nil {
+					m[_f].fileRunes = make(map[string]map[rune]bool)
+				}
+				for assFile, rset := range v.fileRunes {
+					if m[_f].fileRunes[assFile] == nil {
+						m[_f].fileRunes[assFile] = make(map[rune]bool)
+					}
+					for r := range rset {
+						m[_f].fileRunes[assFile][r] = true
+					}
+				}
+			}
 		}
 	}
 	fontNameMap := make(map[string][]string)
@@ -552,7 +780,16 @@ func (self *assProcessor) reMap() bool {
 				logLevel = logError
 				err = true
 			}
-			printLog(self.lcb, logLevel, `Font names:[%s] correspond to the same font file. please ensure compliance with ass standards.`, strings.Join(font.oldNames, ","))
+			if len(font.fileRunes) > 0 {
+				assFiles := make([]string, 0, len(font.fileRunes))
+				for assFile := range font.fileRunes {
+					assFiles = append(assFiles, fmt.Sprintf(`"%s"`, filepath.Base(assFile)))
+				}
+				sort.Strings(assFiles)
+				printLog(self.lcb, logLevel, `Font names:[%s] correspond to the same font file (used by: %s). please ensure compliance with ass standards.`, strings.Join(font.oldNames, ","), strings.Join(assFiles, ", "))
+			} else {
+				printLog(self.lcb, logLevel, `Font names:[%s] correspond to the same font file. please ensure compliance with ass standards.`, strings.Join(font.oldNames, ","))
+			}
 		}
 		if !err {
 			for _, name := range font.matchedNames {
@@ -716,23 +953,37 @@ func (self *assProcessor) replaceFontNameInAss() bool {
 }
 
 func (self *assProcessor) createFontCache(p string) *fontCache {
-	_m := self.getFontName(p)
+	_m, versions := self.getFontMeta(p)
 	_fonts := make([][]string, len(_m))
 	_types := make([][]string, len(_m))
 	for k, v := range _m {
-		_list := make([]string, 0)
+		_list := make([]string, 0, len(v[0]))
 		for _k, _ := range v[0] {
 			_list = append(_list, _k)
 		}
+		sort.Strings(_list)
 		_fonts[k] = _list
-		_list = make([]string, 0)
+		_list = make([]string, 0, len(v[1]))
 		for _k, _ := range v[1] {
 			_list = append(_list, _k)
 		}
+		sort.Strings(_list)
 		_types[k] = _list
 	}
 	if len(_fonts) > 0 {
-		return &fontCache{p, _fonts, _types}
+		var size, mtime int64
+		if fi, err := os.Stat(p); err == nil {
+			size = fi.Size()
+			mtime = fi.ModTime().UnixNano()
+		}
+		return &fontCache{
+			File:     p,
+			Fonts:    _fonts,
+			Types:    _types,
+			Versions: versions,
+			Size:     size,
+			Mtime:    mtime,
+		}
 	}
 	return nil
 }
@@ -742,50 +993,99 @@ func (self *assProcessor) createFontsCache(output string) []string {
 	if !filepath.IsAbs(self._fonts) {
 		self._fonts, _ = filepath.Abs(self._fonts)
 	}
-	fonts := findFonts(self._fonts)
-	ok := 0
-	l := len(fonts)
-	m := new(sync.Mutex)
-	wg := new(sync.WaitGroup)
-	el := make([]string, 0)
-	w := func(s, e int) {
-		for i := s; i < e; i++ {
-			go func(x int) {
-				_item := fonts[x]
-				m.Lock()
-				c := self.createFontCache(_item)
-				if c != nil {
-					ok++
-					cache = append(cache, *c)
-					printLog(self.lcb, logProgress, "Cache font (%d/%d) done.", ok, l)
-				} else {
-					el = append(el, _item)
-				}
-				m.Unlock()
-				wg.Done()
-			}(i)
+	self._fonts = filepath.Clean(self._fonts)
+
+	// Load existing cache entries for incremental update
+	existingMap := make(map[string]fontCache)
+	if data, err := os.ReadFile(output); err == nil {
+		oldList := make([]fontCache, 0)
+		if json.Unmarshal(data, &oldList) == nil {
+			for _, item := range oldList {
+				existingMap[NormalizePathKey(item.File)] = item
+			}
 		}
 	}
-	c := 5
-	x := l / c
-	y := l % c
-	for i := 0; i < x; i++ {
-		wg.Add(c)
-		w(i*c, (i+1)*c)
+
+	fonts := findFonts(self._fonts)
+	l := len(fonts)
+	toParse := make([]string, 0, l)
+	reused := 0
+	for _, fpath := range fonts {
+		if old, ok := existingMap[NormalizePathKey(fpath)]; ok && old.Size > 0 && len(old.Fonts) > 0 && len(old.Versions) == len(old.Fonts) {
+			if fi, err := os.Stat(fpath); err == nil && fi.Size() == old.Size && fi.ModTime().UnixNano() == old.Mtime {
+				old.File = fpath
+				cache = append(cache, old)
+				reused++
+				continue
+			}
+		}
+		toParse = append(toParse, fpath)
+	}
+
+	ok := reused
+	parsed := 0
+	el := make([]string, 0)
+	if reused > 0 {
+		printLog(self.lcb, logInfo, "Incremental cache: reused %d unchanged font(s), scanning %d new/modified font(s).", reused, len(toParse))
+	}
+
+	if len(toParse) > 0 {
+		workers := self.workers
+		if workers <= 0 {
+			workers = 12
+		}
+		if workers > 64 {
+			workers = 64
+		}
+		if workers > len(toParse) {
+			workers = len(toParse)
+		}
+
+		jobs := make(chan string, len(toParse))
+		for _, item := range toParse {
+			jobs <- item
+		}
+		close(jobs)
+
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for item := range jobs {
+					c := self.createFontCache(item)
+					mu.Lock()
+					if c != nil {
+						ok++
+						parsed++
+						cache = append(cache, *c)
+						printLog(self.lcb, logProgress, "Cache font (%d/%d) done.", ok, l)
+					} else {
+						el = append(el, item)
+					}
+					mu.Unlock()
+				}
+			}()
+		}
 		wg.Wait()
 	}
-	if y > 0 {
-		wg.Add(y)
-		w(x*c, l)
-		wg.Wait()
-	}
+
+	sort.Slice(cache, func(i, j int) bool {
+		return cache[i].File < cache[j].File
+	})
+
 	if len(cache) > 0 {
 		data, _ := json.Marshal(cache)
 		d, _, _, _ := splitPath(output)
 		_ = os.MkdirAll(d, os.ModePerm)
 		if os.WriteFile(output, data, os.ModePerm) != nil {
 			printLog(self.lcb, logError, `Failed to write cache file: "%s"`, output)
+		} else {
+			printLog(self.lcb, logProgress, "Cache saved: %d font(s) (reused: %d, parsed: %d, failed: %d).", len(cache), reused, parsed, len(el))
 		}
+	} else {
+		_ = os.Remove(output)
 	}
 	return el
 }
@@ -839,7 +1139,12 @@ func (self *assProcessor) loadCache(ccs []string) {
 							}
 							list = append(list, m)
 						}
-						self.cache = append(self.cache, cacheInfo{v.File, list})
+						self.cache = append(self.cache, cacheInfo{
+							File:     v.File,
+							Names:    list,
+							Versions: v.Versions,
+							Mtime:    v.Mtime,
+						})
 					}
 				}
 			}
@@ -848,57 +1153,51 @@ func (self *assProcessor) loadCache(ccs []string) {
 }
 
 func (self *assProcessor) matchCache(k, o string, b bool) (string, int, string) {
-	ok := ""
-	i := -1
 	_count := 0
 	_k := strings.Split(k, "^")
-	otfFile := ""
-	otfName := ""
-	n := ""
+	candidates := make([]fontCandidate, 0)
 	for _, v := range self.cache {
+		isOTF := strings.EqualFold(filepath.Ext(v.File), ".otf")
 		for q, list := range v.Names {
-			if n = self.matchFontName(list, _k, b); n != "" {
-				if _, err := os.Stat(v.File); err != nil {
-					continue
+			if n := self.matchFontName(list, _k, b); n != "" {
+				ver := ""
+				if q < len(v.Versions) {
+					ver = v.Versions[q]
 				}
-				ok = v.File
-				i = q
-				if self.check {
-					names := self.getFontName(v.File)
-					if len(names) > 0 {
-						_count++
-						f := new(fontInfo)
-						f.matchedName = n
-						f.file = ok
-						f.index = i
-						f.runes = self.m[o].runes
-						if !self.checkFontMissing(f, _count, true) && self.strict {
-							ok = ""
-							i = 0
-							continue
-						}
-					} else {
-						continue
-					}
-				}
-				break
+				candidates = append(candidates, fontCandidate{
+					file:    v.File,
+					index:   q,
+					name:    n,
+					version: ver,
+					mtime:   v.Mtime,
+					isOTF:   isOTF,
+				})
 			}
 		}
-		_, _, e, _ := splitPath(ok)
-		e = strings.ToLower(e)
-		if e == ".otf" && otfFile == "" {
-			otfFile = ok
-			otfName = n
-			ok = ""
-		}
-		if ok != "" {
-			break
-		}
 	}
-	if ok == "" && otfFile != "" {
-		ok = otfFile
-		n = otfName
-		i = 0
+	sortFontCandidates(candidates)
+	for _, cand := range candidates {
+		if _, err := os.Stat(cand.file); err != nil {
+			continue
+		}
+		if self.check {
+			names := self.getFontName(cand.file)
+			if len(names) > 0 {
+				_count++
+				f := new(fontInfo)
+				f.matchedName = cand.name
+				f.file = cand.file
+				f.index = cand.index
+				f.runes = self.m[o].runes
+				f.fileRunes = self.m[o].fileRunes
+				if !self.checkFontMissing(f, _count, true) && self.strict {
+					continue
+				}
+			} else {
+				continue
+			}
+		}
+		return cand.file, cand.index, cand.name
 	}
-	return ok, i, n
+	return "", -1, ""
 }

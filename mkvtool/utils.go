@@ -1,9 +1,8 @@
 package main
 
 import (
-	"crypto/md5"
 	"errors"
-	"fmt"
+	"github.com/MkvAutoSubset/MkvAutoSubset/mkvlib"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,8 +51,5 @@ func splitPath(p string) (dir, name, ext, namewithoutext string) {
 }
 
 func path2MD5(p string) string {
-	p, _ = filepath.Abs(p)
-	h := md5.New()
-	h.Write([]byte(p))
-	return fmt.Sprintf("%x", h.Sum(nil))
+	return mkvlib.Path2MD5(p)
 }

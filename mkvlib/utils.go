@@ -1,6 +1,7 @@
 package mkvlib
 
 import (
+	"crypto/md5"
 	"errors"
 	"fmt"
 	"github.com/gogs/chardet"
@@ -14,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -250,4 +252,28 @@ func stringArrayDeduplication(arr []string) []string {
 		}
 	}
 	return _a
+}
+
+// NormalizePathKey returns a canonical path key for deduplication and cache naming.
+func NormalizePathKey(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	p = filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		p = strings.ToLower(p)
+	}
+	return p
+}
+
+// Path2MD5 hashes a normalized directory path so equivalent path spellings share one cache file.
+func Path2MD5(p string) string {
+	key := NormalizePathKey(p)
+	h := md5.New()
+	h.Write([]byte(key))
+	return fmt.Sprintf("%x", h.Sum(nil))
 }

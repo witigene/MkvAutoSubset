@@ -10,7 +10,7 @@
                       WindowStartupLocation="CenterScreen"
                       xmlns:Controlz="clr-namespace:Avalonia.Controlz.Controls;assembly=Avalonia.Controlz"
                       xmlns:Controls="clr-namespace:Avalonia.ExtendedToolkit.Controls;assembly=Avalonia.ExtendedToolkit"
-                      Title="MKV Tool" Opened="TopLevel_OnOpened">
+                      Title="MKV Tool v0.1.1" Icon="avares://mkvtool/icon.ico" Opened="TopLevel_OnOpened">
     <DockPanel>
         <Grid Name="mainBox" IsEnabled="False">
             <TabControl DockPanel.Dock="Left">
@@ -125,6 +125,14 @@
                                         </ScrollViewer>
                                     </StackPanel>
                                     <Button Content="Select..." Tag="output" Click="DumpSelectBtns_OnClick" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="5">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="Subtitle language:" VerticalAlignment="Center"
+                                                   TextAlignment="Center" />
+                                        <TextBox Name="da4" Width="280"
+                                                 Watermark="Keep original (e.g. zh-Hans or 1:zh-Hans,2:zh-Hant)" />
+                                    </StackPanel>
                                 </StackPanel>
                                 <Controls:ToggleSwitch Content="Subset" IsChecked="True" Name="da3" />
                                 <Button Margin="10" Content="Go" Click="DoDumpBtn_OnClick" HorizontalAlignment="Center" />
@@ -252,10 +260,22 @@
                     </StackPanel>
                 </TabItem>
 				<TabItem Header="Cache / Settings">
+					<ScrollViewer VerticalScrollBarVisibility="Auto">
 					<StackPanel>
 						<StackPanel>
 							<Controlz:GroupBox Header="Create cache" Margin="10">
 								<StackPanel Margin="5" HorizontalAlignment="Center">
+									<StackPanel Orientation="Horizontal" Margin="5">
+										<StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+											<TextBlock Text="Cache folder:" VerticalAlignment="Center" />
+											<ScrollViewer MaxWidth="260" HorizontalScrollBarVisibility="Auto"
+														  VerticalScrollBarVisibility="Disabled">
+												<TextBlock Name="cca0" VerticalAlignment="Center" Margin="5,0" />
+											</ScrollViewer>
+										</StackPanel>
+										<Button Content="Select..." Click="CacheDirSelectBtn_OnClick" Margin="2,0" />
+										<Button Content="Default" Click="CacheDirResetBtn_OnClick" Margin="2,0" />
+									</StackPanel>
 									<StackPanel Orientation="Horizontal" Margin="5">
 										<StackPanel Orientation="Horizontal" VerticalAlignment="Center">
 											<StackPanel Orientation="Horizontal">
@@ -271,6 +291,19 @@
 									<Controls:ToggleSwitch Content="Clean old caches" IsChecked="False" Name="cca2" />
 									<Button Margin="10" Content="Go" Click="CacheBtn_OnClick"
 											HorizontalAlignment="Center" />
+								</StackPanel>
+							</Controlz:GroupBox>
+						</StackPanel>
+						<StackPanel>
+							<Controlz:GroupBox Header="Environment / Dependencies" Margin="10">
+								<StackPanel Margin="5" HorizontalAlignment="Center">
+									<TextBlock Name="envStatus" HorizontalAlignment="Center" Margin="5" Text="Checking..." />
+									<StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="5">
+										<Button Content="Check Env" Click="EnvCheckBtn_OnClick" Margin="3" />
+										<Button Content="Add to PATH" Click="EnvAutoFixBtn_OnClick" Margin="3" />
+										<Button Content="Locate MKVToolNix..." Click="EnvLocateMkvBtn_OnClick" Margin="3" />
+										<Button Content="Locate FFmpeg..." Click="EnvLocateFFBtn_OnClick" Margin="3" />
+									</StackPanel>
 								</StackPanel>
 							</Controlz:GroupBox>
 						</StackPanel>
@@ -297,12 +330,20 @@
 											<TextBox Name="ssa8" Text="23.976" />
 										</StackPanel>
 									</StackPanel>
+									<StackPanel Orientation="Horizontal" Margin="5">
+										<StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+											<TextBlock Text="Cache workers (1-64):" VerticalAlignment="Center"
+													   TextAlignment="Center" />
+											<TextBox Name="ssa9" Text="12" Width="80" />
+										</StackPanel>
+									</StackPanel>
 									<Button Margin="10" Content="Save" Click="SaveBtn_OnClick"
 											HorizontalAlignment="Center" />
 								</StackPanel>
 							</Controlz:GroupBox>
 						</StackPanel>
 					</StackPanel>
+					</ScrollViewer>
 				</TabItem>
             </TabControl>
             <Controls:BusyIndicator Name="busyBox" />

@@ -42,7 +42,7 @@ mkvtool completion bash
 ```
       --enable-ass-pgs-coexist   Enable pgs and ass coexistence mode.
       --enable-pgs-output        Enable pgs output mode.
-      --font-cache-dir string    Specify the font cache directory path. (default "C:\\Users\\hlj49/.mkvtool/caches")
+      --font-cache-dir string    Specify the font cache directory path. (default "<exe_dir>/caches")
       --framerate string         Set pgs or blank video frame rate (e.g., 23.976, 24, 25, 30, 29.97, 50, 59.94, 60, or custom fps like 15/1). (default "23.976")
       --log string               Specify the log file path.
       --no-font-check            Disable font check mode.

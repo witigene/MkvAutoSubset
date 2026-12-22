@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"github.com/MkvAutoSubset/MkvAutoSubset/mkvlib"
 	"github.com/fatih/color"
@@ -10,18 +11,98 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 )
 
 const appName = "MKV Tool"
-const appVer = "v5.6.4"
+const appVer = "v0.1.1"
+const upstreamVer = "v5.6.4"
+const forkRepo = "witigene/MkvAutoSubset"
 const tTitle = appName + " " + appVer
 
 var appFN = fmt.Sprintf("%s %s %s/%s", appName, appVer, runtime.GOOS, runtime.GOARCH)
 
 var latestTag = ""
+
+type appConfig struct {
+	CacheDir     string `json:"cacheDir"`
+	CacheWorkers int    `json:"cacheWorkers"`
+}
+
+func getExeDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	return filepath.Dir(exe)
+}
+
+func getHomeBaseDir() string {
+	home := os.Getenv("HOME")
+	if runtime.GOOS == "windows" {
+		home = os.Getenv("USERPROFILE")
+	}
+	return filepath.Join(home, ".mkvtool")
+}
+
+func isDirWritable(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
+		return false
+	}
+	f, err := os.CreateTemp(dir, ".mkvtool-write-test-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+func loadSharedConfig() appConfig {
+	var cfg appConfig
+	candidates := make([]string, 0, 2)
+	if exeDir := getExeDir(); exeDir != "" {
+		candidates = append(candidates, filepath.Join(exeDir, "config.json"))
+	}
+	candidates = append(candidates, filepath.Join(getHomeBaseDir(), "config.json"))
+	for _, p := range candidates {
+		if data, err := os.ReadFile(p); err == nil {
+			if json.Unmarshal(data, &cfg) == nil {
+				return cfg
+			}
+		}
+	}
+	return cfg
+}
+
+func resolveDefaultCacheDir(cfg appConfig) string {
+	if envDir := strings.TrimSpace(os.Getenv("MKVTOOL_CACHE_DIR")); envDir != "" {
+		return filepath.Clean(envDir)
+	}
+	if cfgDir := strings.TrimSpace(cfg.CacheDir); cfgDir != "" {
+		return filepath.Clean(cfgDir)
+	}
+	if exeDir := getExeDir(); exeDir != "" {
+		portableCache := filepath.Join(exeDir, "caches")
+		if _, err := os.Stat(portableCache); err == nil {
+			return portableCache
+		}
+		if isDirWritable(exeDir) {
+			return portableCache
+		}
+	}
+	return filepath.Join(getHomeBaseDir(), "caches")
+}
 
 var (
 	ec    int
@@ -33,7 +114,9 @@ var processer = mkvlib.GetProcessorGetterInstance().GetProcessorDummyInstance()
 
 func main() {
 	setWindowTitle(tTitle)
-	go getLatestTag()
+	if os.Getenv("MKVTOOL_NO_UPDATE_CHECK") != "1" {
+		go getLatestTag()
+	}
 
 	defer func() {
 		if latestTag != "" && latestTag != appVer {
@@ -46,7 +129,7 @@ func main() {
 			if _os == "windows" {
 				ext = ".exe"
 			}
-			color.Green("New version available: %s\nDownload link: https://github.com/MkvAutoSubset/MkvAutoSubset/releases/download/%s/mkvtool-%s-%s%s", latestTag, latestTag, _os, arch, ext)
+			color.Green("New version available: %s\nDownload link: https://github.com/%s/releases/download/%s/mkvtool-%s-%s%s", latestTag, forkRepo, latestTag, _os, arch, ext)
 		}
 		os.Exit(ec)
 	}()
@@ -60,11 +143,8 @@ func main() {
 		},
 	}
 
-	cache = os.Getenv("HOME")
-	if runtime.GOOS == "windows" {
-		cache = os.Getenv("USERPROFILE")
-	}
-	cache = path.Join(cache, ".mkvtool", "caches")
+	cfg := loadSharedConfig()
+	cache = resolveDefaultCacheDir(cfg)
 
 	flog := ""
 	ncks := false
@@ -73,9 +153,13 @@ func main() {
 	apc := false
 	pf := ""
 	pr := ""
+	cacheWorkers := cfg.CacheWorkers
+	if cacheWorkers <= 0 {
+		cacheWorkers = 12
+	}
 
 	cmd.PersistentFlags().StringVarP(&flog, "log", "", "", "Specify the log file path.")
-	cmd.PersistentFlags().StringVarP(&cache, "font-cache-dir", "", cache, "Specify the font cache directory path.")
+	cmd.PersistentFlags().StringVarP(&cache, "font-cache-dir", "", cache, "Specify the font cache directory path (overrides MKVTOOL_CACHE_DIR and config.json).")
 	cmd.PersistentFlags().BoolVarP(&nck, "no-font-check", "", false, "Disable font check mode.")
 	cmd.PersistentFlags().BoolVarP(&ncks, "no-font-check-strict", "", false, "Disable strict font check mode.")
 	cmd.PersistentFlags().BoolVarP(&n, "no-font-rename", "", false, "Disable font rename mode.")
@@ -92,7 +176,8 @@ func main() {
 	cmd.AddCommand(makeCmd())
 	cmd.AddCommand(createCmd())
 	cmd.AddCommand(subsetCmd())
-	cmd.AddCommand(cacheCmd())
+	cmd.AddCommand(cacheCmd(cacheWorkers))
+	cmd.AddCommand(doctorCmd())
 
 	cmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
 		if flog != "" {
@@ -105,12 +190,17 @@ func main() {
 			color.NoColor = true
 		}
 
+		if cmd.Name() == "doctor" {
+			return
+		}
+
 		processer = mkvlib.GetProcessorGetterInstance().InitProcessorInstance(nil)
 		ccs, _ := findPath(cache, `\.cache$`)
 		processer.Cache(ccs)
 		processer.Check(!nck, !ncks)
 		processer.A2P(a2p, apc, pr, pf)
 		processer.NRename(n)
+		processer.CacheWorkers(cacheWorkers)
 	}
 
 	if err := cmd.Execute(); err != nil {
@@ -128,7 +218,7 @@ func versionCmd() *cobra.Command {
 		Short:   "Display the application version",
 		Long:    `Show the current version of mkvtool along with the platform information.`,
 		Run: func(cmd *cobra.Command, args []string) {
-			color.Green("%s (powered by %s)", appFN, mkvlib.LibFName)
+			color.Green("%s (powered by %s, based on MkvAutoSubset %s)", appFN, mkvlib.LibFName, upstreamVer)
 		},
 	}
 }
@@ -149,6 +239,9 @@ func infoCmd() *cobra.Command {
 					color.Magenta("\nIndex:\t%d\n", i)
 					color.Green("\tNames:\t%s\n", strings.Join(info.Fonts[i], "\n\t\t"))
 					color.HiGreen("\tTypes:\t%s\n", strings.Join(info.Types[i], "\n\t\t"))
+					if i < len(info.Versions) && info.Versions[i] != "" {
+						color.Cyan("\tVersion:\t%s\n", info.Versions[i])
+					}
 				}
 			} else {
 				color.Red("Failed to get font info: [%s].", args[0])
@@ -174,7 +267,7 @@ func listCmd() *cobra.Command {
 				files, _ = findPath(files[0], `\.ass`)
 			}
 			list := processer.GetFontsList(files, f, nil)
-			if len(list[0]) > 0 {
+			if len(list) >= 2 && len(list[0]) > 0 {
 				color.Yellow("Required fonts: \t%s\n", strings.Join(list[0], "\n\t\t"))
 				if len(list[1]) > 0 {
 					color.HiYellow("\nMissing fonts: \t%s\n", strings.Join(list[1], "\n\t\t"))
@@ -237,6 +330,7 @@ func queryCmd() *cobra.Command {
 
 func dumpCmd() *cobra.Command {
 	n := false
+	slang := ""
 	cmd := &cobra.Command{
 		Use:     "dump <mkv-file|mkv-dir> [output-dir]",
 		Short:   "Dump mkv file(s)",
@@ -249,6 +343,7 @@ func dumpCmd() *cobra.Command {
 			if len(args) > 1 {
 				data = args[1]
 			}
+			processer.DumpLang(slang)
 			if i, _ := os.Stat(f); i.IsDir() {
 				if !processer.DumpMKVs(f, data, !n, nil) {
 					ec++
@@ -262,6 +357,7 @@ func dumpCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVarP(&n, "no-subset", "n", false, "Don't subset")
+	cmd.Flags().StringVarP(&slang, "subtitle-language", "l", "", `Override dumped subtitle language (blank = preserve original language_ietf/language; e.g. "zh-Hans" or "1:zh-Hans,2:zh-Hant").`)
 
 	return cmd
 }
@@ -390,19 +486,21 @@ func subsetCmd() *cobra.Command {
 	return cmd
 }
 
-func cacheCmd() *cobra.Command {
+func cacheCmd(defaultWorkers int) *cobra.Command {
 	c := false
+	w := defaultWorkers
 	cmd := &cobra.Command{
 		Use:   "cache <font-dir>",
 		Args:  cobra.ExactArgs(1),
-		Short: "Create fonts cache",
-		Long:  `Read font information from the specified directory and create a cache.`,
+		Short: "Create or incrementally update fonts cache",
+		Long:  `Read font information from the specified directory and create or incrementally update a cache.`,
 		Run: func(cmd *cobra.Command, args []string) {
 			if c {
 				_ = os.RemoveAll(cache)
 			}
+			processer.CacheWorkers(w)
 			s := args[0]
-			p := path.Join(cache, path2MD5(s)+".cache")
+			p := filepath.Join(cache, path2MD5(s)+".cache")
 			list := processer.CreateFontsCache(s, p, nil)
 			el := len(list)
 			if el > 0 {
@@ -412,13 +510,15 @@ func cacheCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVarP(&c, "clean-old-cache", "c", false, "Clean old cache.")
+	cmd.Flags().BoolVarP(&c, "clean-old-cache", "c", false, "Clean old cache before rebuilding.")
+	cmd.Flags().IntVarP(&w, "workers", "w", defaultWorkers, "Number of concurrent workers for scanning fonts (1-64).")
 
 	return cmd
 }
 
 func getLatestTag() {
-	if resp, err := http.DefaultClient.Get("https://api.github.com/repos/MkvAutoSubset/MkvAutoSubset/releases/latest"); err == nil {
+	if resp, err := http.DefaultClient.Get("https://api.github.com/repos/" + forkRepo + "/releases/latest"); err == nil {
+		defer resp.Body.Close()
 		if data, err := io.ReadAll(resp.Body); err == nil {
 			reg, _ := regexp.Compile(`"tag_name":"([^"]+)"`)
 			arr := reg.FindStringSubmatch(string(data))

@@ -87,9 +87,14 @@ namespace mkvtool
             });
         }
 
+        private AppConfig _config = new AppConfig();
+        private string cache = AppConfig.GetDefaultCacheDir();
+
         private async void TopLevel_OnOpened(object? sender, EventArgs e)
         {
             this.Closing += (_, __) => Environment.Exit(0);
+            _config = AppConfig.Load();
+            ApplyConfigToUI();
             SetBusy(true);
             new Thread(() =>
             {
@@ -100,7 +105,8 @@ namespace mkvtool
                     Cache();
                     DoUIThread(() =>
                     {
-                        SaveSettings();
+                        SaveSettings(false);
+                        RefreshEnvStatus(logDetails: false);
                         this.FindControl<Grid>("mainBox").IsEnabled = true;
                     });
                 }
@@ -111,6 +117,22 @@ namespace mkvtool
 
                 SetBusy(false);
             }).Start();
+        }
+
+        private void ApplyConfigToUI()
+        {
+            cache = _config.ResolveEffectiveCacheDir(out bool fromEnv);
+            string display = fromEnv ? $"{cache} (MKVTOOL_CACHE_DIR)" : cache;
+            this.FindControl<TextBlock>("cca0").Text = display;
+            this.FindControl<ToggleSwitch>("ssa1").IsChecked = _config.AssToPgs;
+            this.FindControl<ToggleSwitch>("ssa2").IsChecked = _config.AssPgsCoexist;
+            this.FindControl<ToggleSwitch>("ssa3").IsChecked = _config.CheckMode;
+            this.FindControl<ToggleSwitch>("ssa4").IsChecked = _config.StrictCheck;
+            this.FindControl<ToggleSwitch>("ssa5").IsChecked = _config.NoFontRename;
+            this.FindControl<ToggleSwitch>("ssa6").IsChecked = _config.NoOverwrite;
+            this.FindControl<TextBox>("ssa7").Text = _config.PgsResolution;
+            this.FindControl<TextBox>("ssa8").Text = _config.PgsFrameRate;
+            this.FindControl<TextBox>("ssa9").Text = _config.CacheWorkers.ToString();
         }
 
         class SubsetArg
@@ -212,6 +234,7 @@ namespace mkvtool
             public static string Output { get; set; }
             public static bool Subset { get; set; }
             public static bool Dir { get; set; }
+            public static string Language { get; set; }
         }
 
         private async void DumpSelectBtns_OnClick(object? sender, RoutedEventArgs e)
@@ -266,23 +289,28 @@ namespace mkvtool
                 !string.IsNullOrEmpty(DumpArg.Output))
             {
                 DumpArg.Subset = this.FindControl<ToggleSwitch>("da3").IsChecked == true;
+                DumpArg.Language = this.FindControl<TextBox>("da4").Text ?? string.Empty;
                 SetBusy(true);
                 new Thread(() =>
                 {
+                    mkvlib.DumpLang(DumpArg.Language);
                     bool r = !DumpArg.Dir
                         ? mkvlib.DumpMKV(DumpArg.Path, DumpArg.Output, DumpArg.Subset, lcb)
                         : mkvlib.DumpMKVs(DumpArg.Path, DumpArg.Output, DumpArg.Subset, lcb);
+                    mkvlib.DumpLang(string.Empty);
                     if (r)
                     {
                         PrintResult("Dump", "Dump successfully.");
                         DumpArg.Path = string.Empty;
                         DumpArg.Output = string.Empty;
                         DumpArg.Dir = false;
+                        DumpArg.Language = string.Empty;
                         DoUIThread(() =>
                         {
                             this.FindControl<TextBlock>("da1").Text = string.Empty;
                             this.FindControl<TextBlock>("da2").Text = string.Empty;
                             this.FindControl<ToggleSwitch>("da3").IsChecked = true;
+                            this.FindControl<TextBox>("da4").Text = string.Empty;
                         });
                     }
                     else
@@ -550,6 +578,7 @@ namespace mkvtool
                         files.Add(item);
                     }
                     int ec = 0;
+                    mkvlib.DumpLang(string.Empty);
                     foreach (string item in files)
                     {
                         string p = item.Substring(WorkflowArg.Dir.Length);
@@ -584,9 +613,126 @@ namespace mkvtool
             }
         }
 
+        private void RefreshEnvStatus(bool logDetails)
+        {
+            EnvCheckResult r = EnvHelper.Check();
+            string status = $"MKVToolNix: {(r.MkvToolNixOk ? "OK" : "Missing")}  |  FFmpeg: {(r.FfmpegOk ? "OK" : "Missing")}  |  PATH: {(r.ExeDirInPath ? "OK" : "Not added")}";
+            DoUIThread(() => this.FindControl<TextBlock>("envStatus").Text = status);
+            if (logDetails || !r.MkvToolNixOk)
+                lcb(EnvHelper.FormatReport(r));
+        }
+
+        private void ReinitMkvLibAfterPathUpdate()
+        {
+            try
+            {
+                mkvlib.InitInstance(lcb);
+                Cache();
+                DoUIThread(() => SaveSettings(false));
+            }
+            catch { }
+            RefreshEnvStatus(logDetails: true);
+        }
+
+        private async void EnvCheckBtn_OnClick(object? sender, RoutedEventArgs e)
+        {
+            RefreshEnvStatus(logDetails: true);
+        }
+
+        private async void EnvAutoFixBtn_OnClick(object? sender, RoutedEventArgs e)
+        {
+            SetBusy(true);
+            new Thread(() =>
+            {
+                EnvCheckResult current = EnvHelper.Check();
+                var dirs = new List<string>();
+                string exeDir = AppConfig.GetExeDir();
+                if (!string.IsNullOrEmpty(exeDir))
+                    dirs.Add(exeDir);
+
+                if (!current.MkvToolNixOk)
+                {
+                    string? foundMkv = EnvHelper.FindToolDir(new[] { "mkvmerge", "mkvextract" }, EnvHelper.GetCommonMkvToolNixDirs(), 2);
+                    if (!string.IsNullOrEmpty(foundMkv))
+                    {
+                        lcb($"Detected MKVToolNix at: {foundMkv}");
+                        dirs.Add(foundMkv);
+                    }
+                    else
+                    {
+                        lcb("MKVToolNix not found in common locations. Use \"Locate MKVToolNix...\" if installed elsewhere, or install via: winget install MoritzBunkus.MKVToolNix");
+                    }
+                }
+
+                if (!current.FfmpegOk)
+                {
+                    string? foundFF = EnvHelper.FindToolDir(new[] { "ffmpeg" }, EnvHelper.GetCommonFfmpegDirs(), 2);
+                    if (!string.IsNullOrEmpty(foundFF))
+                    {
+                        lcb($"Detected FFmpeg at: {foundFF}");
+                        dirs.Add(foundFF);
+                    }
+                    else
+                    {
+                        lcb("FFmpeg not found in common locations (optional). Use \"Locate FFmpeg...\" if installed elsewhere, or install via: winget install Gyan.FFmpeg");
+                    }
+                }
+
+                var added = EnvHelper.AddDirsToUserPath(dirs, out string? err);
+                if (!string.IsNullOrEmpty(err))
+                    PrintResult("Env PATH", $"Failed: {err}");
+                else if (added.Count > 0)
+                    PrintResult("Env PATH", "Added to User PATH: " + string.Join("; ", added));
+                else
+                    PrintResult("Env PATH", "User PATH already contains all detected directories.");
+
+                ReinitMkvLibAfterPathUpdate();
+                SetBusy(false);
+            }).Start();
+        }
+
+        private async void EnvLocateMkvBtn_OnClick(object? sender, RoutedEventArgs e)
+        {
+            string dir = await new OpenFolderDialog().ShowAsync(this);
+            if (string.IsNullOrEmpty(dir))
+                return;
+            string? found = EnvHelper.FindToolDir(new[] { "mkvmerge", "mkvextract" }, new[] { dir }, 2);
+            if (string.IsNullOrEmpty(found))
+            {
+                PrintResult("MKVToolNix", $"Could not find mkvmerge & mkvextract in \"{dir}\".");
+                return;
+            }
+            var added = EnvHelper.AddDirsToUserPath(new[] { found }, out string? err);
+            if (!string.IsNullOrEmpty(err))
+                PrintResult("MKVToolNix", $"Failed to update PATH: {err}");
+            else
+                PrintResult("MKVToolNix", added.Count > 0 ? $"Added \"{found}\" to User PATH." : $"\"{found}\" is already in User PATH.");
+            ReinitMkvLibAfterPathUpdate();
+        }
+
+        private async void EnvLocateFFBtn_OnClick(object? sender, RoutedEventArgs e)
+        {
+            string dir = await new OpenFolderDialog().ShowAsync(this);
+            if (string.IsNullOrEmpty(dir))
+                return;
+            string? found = EnvHelper.FindToolDir(new[] { "ffmpeg" }, new[] { dir }, 2);
+            if (string.IsNullOrEmpty(found))
+            {
+                PrintResult("FFmpeg", $"Could not find ffmpeg in \"{dir}\".");
+                return;
+            }
+            var added = EnvHelper.AddDirsToUserPath(new[] { found }, out string? err);
+            if (!string.IsNullOrEmpty(err))
+                PrintResult("FFmpeg", $"Failed to update PATH: {err}");
+            else
+                PrintResult("FFmpeg", added.Count > 0 ? $"Added \"{found}\" to User PATH." : $"\"{found}\" is already in User PATH.");
+            ReinitMkvLibAfterPathUpdate();
+        }
+
         private async void SaveBtn_OnClick(object? sender, RoutedEventArgs e)
         {
-            SaveSettings();
+            SaveSettings(true);
+            PrintResult("Settings", $"Saved to \"{AppConfig.GetConfigPath()}\".");
         }
 
         class CacheArg
@@ -595,10 +741,36 @@ namespace mkvtool
             public static bool Clean { get; set; }
         }
 
+        private async void CacheDirSelectBtn_OnClick(object? sender, RoutedEventArgs e)
+        {
+            string dir = await new OpenFolderDialog().ShowAsync(this);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                _config.CacheDir = dir;
+                _config.Save();
+                cache = _config.ResolveEffectiveCacheDir(out bool fromEnv);
+                this.FindControl<TextBlock>("cca0").Text = fromEnv ? $"{cache} (MKVTOOL_CACHE_DIR)" : cache;
+                Cache();
+                PrintResult("Cache dir", fromEnv
+                    ? $"Saved \"{dir}\", currently overridden by MKVTOOL_CACHE_DIR=\"{cache}\"."
+                    : $"Cache directory set to \"{cache}\".");
+            }
+        }
+
+        private async void CacheDirResetBtn_OnClick(object? sender, RoutedEventArgs e)
+        {
+            _config.CacheDir = string.Empty;
+            _config.Save();
+            cache = _config.ResolveEffectiveCacheDir(out bool fromEnv);
+            this.FindControl<TextBlock>("cca0").Text = fromEnv ? $"{cache} (MKVTOOL_CACHE_DIR)" : cache;
+            Cache();
+            PrintResult("Cache dir", $"Reset to default \"{cache}\".");
+        }
+
         private async void CacheSelectBtns_OnClick(object? sender, RoutedEventArgs e)
         {
-            WorkflowArg.Dir = string.Empty;
-            this.FindControl<TextBlock>("wa1").Text = string.Empty;
+            CacheArg.Dir = string.Empty;
+            this.FindControl<TextBlock>("cca1").Text = string.Empty;
             string dir = await new OpenFolderDialog().ShowAsync(this);
             if (!string.IsNullOrEmpty(dir))
             {
@@ -620,7 +792,7 @@ namespace mkvtool
                             Directory.Delete(cache, true);
                         }
                         catch { }
-                    string output = $"{MD5Str(CacheArg.Dir)}.cache";
+                    string output = $"{AppConfig.Path2MD5(CacheArg.Dir)}.cache";
                     output = Path.Join(cache, output);
                     string[] el = mkvlib.CreateFontsCache(CacheArg.Dir, output, lcb);
                     if (el.Length > 0)
@@ -646,7 +818,6 @@ namespace mkvtool
 
         }
 
-        string cache = Path.Join(Environment.GetEnvironmentVariable(RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "USERPROFILE" : "HOME"), ".mkvtool", "caches");
         void Cache()
         {
             try
@@ -654,12 +825,13 @@ namespace mkvtool
                 if (!Directory.Exists(cache))
                     Directory.CreateDirectory(cache);
                 string[] ccs = Directory.GetFiles(cache, "*.cache");
+                Array.Sort(ccs, StringComparer.OrdinalIgnoreCase);
                 mkvlib.Cache(ccs);
             }
             catch { }
         }
 
-        void SaveSettings()
+        void SaveSettings(bool persist = true)
         {
             bool a2p = this.FindControl<ToggleSwitch>("ssa1").IsChecked == true;
             bool apc = this.FindControl<ToggleSwitch>("ssa2").IsChecked == true;
@@ -667,12 +839,31 @@ namespace mkvtool
             bool cks = this.FindControl<ToggleSwitch>("ssa4").IsChecked == true;
             bool n = this.FindControl<ToggleSwitch>("ssa5").IsChecked == true;
             bool no = this.FindControl<ToggleSwitch>("ssa6").IsChecked == true;
-            string pr = this.FindControl<TextBox>("ssa7").Text;
-            string pf = this.FindControl<TextBox>("ssa8").Text;
+            string pr = this.FindControl<TextBox>("ssa7").Text ?? "1080p";
+            string pf = this.FindControl<TextBox>("ssa8").Text ?? "23.976";
+            if (!int.TryParse(this.FindControl<TextBox>("ssa9").Text, out int workers) || workers < 1)
+                workers = 12;
+            if (workers > 64)
+                workers = 64;
+            this.FindControl<TextBox>("ssa9").Text = workers.ToString();
             mkvlib.A2P(a2p, apc, pr, pf);
             mkvlib.Check(ck, cks);
             mkvlib.NRename(n);
             mkvlib.NOverwrite(no);
+            mkvlib.CacheWorkers(workers);
+            if (persist)
+            {
+                _config.AssToPgs = a2p;
+                _config.AssPgsCoexist = apc;
+                _config.CheckMode = ck;
+                _config.StrictCheck = cks;
+                _config.NoFontRename = n;
+                _config.NoOverwrite = no;
+                _config.PgsResolution = pr;
+                _config.PgsFrameRate = pf;
+                _config.CacheWorkers = workers;
+                _config.Save();
+            }
         }
 
         void PrintResult(string str1, string str2)

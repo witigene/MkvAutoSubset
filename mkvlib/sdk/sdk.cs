@@ -66,6 +66,12 @@ public static class mkvlib
     [DllImport(so, EntryPoint = "NOverwrite")]
     static extern void _NOverwrite(bool n);
 
+    [DllImport(so, EntryPoint = "DumpLang")]
+    static extern void _DumpLang(IntPtr slang);
+
+    [DllImport(so, EntryPoint = "CacheWorkers")]
+    static extern void _CacheWorkers(int workers);
+
     [DllImport(so, EntryPoint = "Check")]
     static extern void _Check(bool check, bool strict);
 
@@ -185,6 +191,16 @@ public static class mkvlib
     public static void NOverwrite(bool n)
     {
         _NOverwrite(n);
+    }
+
+    public static void DumpLang(string slang)
+    {
+        _DumpLang(cs(slang ?? string.Empty));
+    }
+
+    public static void CacheWorkers(int workers)
+    {
+        _CacheWorkers(workers);
     }
 
     public static void Check(bool check, bool strict)
